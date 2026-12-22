@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # npm dependencies (dev-only regression tests for static nginx site) — SCA rollout per tool.front#4 / architecture#15
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+
+  # Keep the GitHub Actions workflow files themselves patched too
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "ci"

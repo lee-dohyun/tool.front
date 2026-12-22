@@ -1,13 +1,16 @@
 name: CI
 
 # tool.posselect.com = 이 저장소의 site/ 를 nginx:alpine 에 얹은 정적 사이트.
-# main push 시 테스트 → 이미지 push → self-hosted runner 가 K3s 에 즉시 반영한다.
+# main push(또는 수동 workflow_dispatch) 시 테스트 → 이미지 push → Trivy 게이트 → self-hosted runner 가 K3s 에 즉시 반영한다.
 # 즉 main push 는 곧 프로덕션 배포다.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  # 수동 재배포용. 직전 push 가 [skip ci] 라 배포가 건너뛰어졌을 때,
+  # 빈 커밋을 만들지 않고 이 워크플로만 다시 돌릴 수 있게 한다.
+  workflow_dispatch:
 
 jobs:
   test:
@@ -25,7 +28,7 @@ jobs:
 
   build:
     needs: test
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -36,10 +39,10 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Dependabot PR 에는 저장소 시크릿이 전달되지 않는다. 이 잡 자체가 push 한정이라
-      # 지금은 도달하지 않지만, 조건을 푸는 순간 상시 실패로 바뀌므로 가드를 남겨 둔다.
+      # Dependabot PR 에는 저장소 시크릿이 전달되지 않는다(gateway#209). 이 잡 자체가 push/수동 실행 한정이라
+      # 지금은 도달하지 않지만, 조건을 푸는 순간 상시 실패로 바뀌므로 가드와 태그 폴백을 유지한다.
       - name: Log in to DockerHub
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -49,13 +52,16 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: .
-          push: true
+          push: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME || 'ci-local' }}/tool-front:latest
             ${{ secrets.DOCKERHUB_USERNAME || 'ci-local' }}/tool-front:${{ github.sha }}
 
-      # SCA 리포트 전용(architecture#15/#17 와 같은 정책) — 지금은 게이트로 쓰지 않는다.
+      # DevSecOps SCA rollout (architecture#15 / architecture#17): scan the image we just
+      # built/pushed for known OS vulnerabilities. This step only reports —
+      # the gate is the separate step at the end of this job.
       - name: Run Trivy vulnerability scanner
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ secrets.DOCKERHUB_USERNAME || 'ci-local' }}/tool-front:${{ github.sha }}
@@ -65,7 +71,7 @@ jobs:
           exit-code: "0"
 
       - name: Upload Trivy scan results as workflow artifact
-        if: always()
+        if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@v7
         with:
           name: trivy-results-${{ github.sha }}
@@ -73,14 +79,29 @@ jobs:
           retention-days: 30
 
       - name: Upload Trivy scan results to GitHub Code Scanning
-        if: always()
+        if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: github/codeql-action/upload-sarif@v4.37.7
         with:
           sarif_file: "trivy-results.sarif"
 
+      # 배포 게이트(gateway#247, tool.front#4): 수정본이 나와 있는 CRITICAL 이 이미지에 있으면 여기서 멈춘다 — deploy 잡이 돌지 않는다.
+      # 위 보고 단계와 나눈 이유: severity 를 좁히면 SARIF 에서 HIGH·MEDIUM 이 빠져 Code Scanning 에서 안 보인다.
+      # ignore-unfixed 를 끄지 말 것 — 수정본 없는 CVE 가 배포를 무기한 막는다.
+      - name: Gate on fixable CRITICAL vulnerabilities
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ secrets.DOCKERHUB_USERNAME || 'ci-local' }}/tool-front:${{ github.sha }}
+          format: "table"
+          severity: "CRITICAL"
+          ignore-unfixed: true
+          exit-code: "1"
+
   deploy:
     needs: build
-    if: github.event_name == 'push'
+    # push 뿐 아니라 수동 실행(workflow_dispatch)에서도 배포한다. 이게 없으면 수동 실행은
+    # 이미지를 빌드·푸시만 하고 클러스터에는 반영하지 않아, 재배포 수단으로 쓸 수 없다.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, k3s-home]
     steps:
       - name: Deploy new image to K3s
