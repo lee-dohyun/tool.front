@@ -5,6 +5,9 @@
 # QR 라이브러리는 site/assets/vendor/ 에 사본으로 들어 있어 빌드 시 네트워크도 타지 않는다.
 FROM nginx:alpine
 
+# 베이스 이미지 태그가 갱신되기 전에 나온 OS 패키지 수정본을 받는다(gateway#247, tool.front#4).
+RUN apk upgrade --no-cache
+
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY site/ /usr/share/nginx/html/
 
