@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       # Dependabot PR 에는 저장소 시크릿이 전달되지 않는다(gateway#209). 이 잡 자체가 push/수동 실행 한정이라
       # 지금은 도달하지 않지만, 조건을 푸는 순간 상시 실패로 바뀌므로 가드와 태그 폴백을 유지한다.
